@@ -1,0 +1,5 @@
+/.gocache/
+/.tools/
+/.venv/
+/dist/
+*.log
