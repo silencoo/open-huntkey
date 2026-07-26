@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -13,6 +14,7 @@ import (
 	"github.com/lxn/walk/declarative"
 	"github.com/lxn/win"
 
+	"open-huntkey/internal/autostart"
 	"open-huntkey/internal/lcd"
 )
 
@@ -27,33 +29,36 @@ func systemDoubleClickInterval() time.Duration {
 }
 
 type application struct {
-	manager  *lcd.Manager
-	iconPath string
+	manager     *lcd.Manager
+	iconPath    string
+	startHidden bool
 
-	window          *walk.MainWindow
-	tray            *walk.NotifyIcon
-	icon            *walk.Icon
-	statusLabel     *walk.Label
-	messageLabel    *walk.Label
-	deviceLabel     *walk.Label
-	heartbeatLabel  *walk.Label
-	mediaLabel      *walk.TextLabel
-	errorLabel      *walk.TextLabel
-	imageButton     *walk.PushButton
-	videoButton     *walk.PushButton
-	reconnectButton *walk.PushButton
-	statusBar       *walk.StatusBarItem
+	window            *walk.MainWindow
+	tray              *walk.NotifyIcon
+	icon              *walk.Icon
+	statusLabel       *walk.Label
+	messageLabel      *walk.Label
+	deviceLabel       *walk.Label
+	heartbeatLabel    *walk.Label
+	mediaLabel        *walk.TextLabel
+	errorLabel        *walk.TextLabel
+	imageButton       *walk.PushButton
+	videoButton       *walk.PushButton
+	reconnectButton   *walk.PushButton
+	autostartCheckBox *walk.CheckBox
+	statusBar         *walk.StatusBarItem
 
 	imageAction *walk.Action
 	videoAction *walk.Action
 	openAction  *walk.Action
 
-	lastTrayClick time.Time
-	exiting       bool
+	lastTrayClick     time.Time
+	updatingAutostart bool
+	exiting           bool
 }
 
-func newApplication(manager *lcd.Manager, iconPath string) *application {
-	return &application{manager: manager, iconPath: iconPath}
+func newApplication(manager *lcd.Manager, iconPath string, startHidden bool) *application {
+	return &application{manager: manager, iconPath: iconPath, startHidden: startHidden}
 }
 
 func (app *application) run() error {
@@ -91,8 +96,10 @@ func (app *application) run() error {
 	if err := app.tray.SetVisible(true); err != nil {
 		return fmt.Errorf("show tray icon: %w", err)
 	}
-	_ = app.tray.ShowInfo(appTitle, "后台保活已启动。关闭窗口不会退出，双击托盘图标可再次打开。")
-	app.window.Show()
+	if !app.startHidden {
+		_ = app.tray.ShowInfo(appTitle, "后台保活已启动。关闭窗口不会退出，双击托盘图标可再次打开。")
+		app.window.Show()
+	}
 	returnCode := app.window.Run()
 	app.exiting = true
 	// Stop all publishers before the window and tray are disposed below.
@@ -111,7 +118,13 @@ func (app *application) createWindow() error {
 		danger      = walk.Color(0x003D2AAB)
 	)
 
-	return declarative.MainWindow{
+	startupEnabled, err := autostart.Enabled()
+	if err != nil {
+		log.Printf("read autostart setting: %v", err)
+	}
+
+	app.updatingAutostart = true
+	err = declarative.MainWindow{
 		AssignTo: &app.window,
 		Title:    appTitle,
 		Icon:     app.icon,
@@ -157,6 +170,14 @@ func (app *application) createWindow() error {
 					declarative.Label{AssignTo: &app.deviceLabel, Text: "正在检测…", EllipsisMode: declarative.EllipsisEnd},
 					declarative.Label{Text: "最近心跳", TextColor: mutedText},
 					declarative.Label{AssignTo: &app.heartbeatLabel, Text: "尚未建立", EllipsisMode: declarative.EllipsisEnd},
+					declarative.Label{Text: "随系统启动", TextColor: mutedText},
+					declarative.CheckBox{
+						AssignTo:         &app.autostartCheckBox,
+						Text:             "登录 Windows 后自动在托盘运行",
+						Checked:          startupEnabled,
+						OnCheckedChanged: app.changeAutostart,
+						ToolTipText:      "仅为当前 Windows 用户注册，不需要管理员权限",
+					},
 				},
 			},
 			declarative.GroupBox{
@@ -224,6 +245,8 @@ func (app *application) createWindow() error {
 			},
 		},
 	}.Create()
+	app.updatingAutostart = false
+	return err
 }
 
 func (app *application) createTray() error {
@@ -391,6 +414,7 @@ func (app *application) applyState(state lcd.State) {
 }
 
 func (app *application) showWindow() {
+	app.refreshAutostart()
 	app.window.SetVisible(true)
 	win.ShowWindow(app.window.Handle(), win.SW_RESTORE)
 	_ = app.window.Activate()
@@ -400,4 +424,41 @@ func (app *application) hideWindow() {
 	if app.window != nil {
 		app.window.Hide()
 	}
+}
+
+func (app *application) changeAutostart() {
+	if app.updatingAutostart || app.autostartCheckBox == nil {
+		return
+	}
+	enabled := app.autostartCheckBox.Checked()
+	if err := autostart.SetEnabled(enabled); err != nil {
+		log.Printf("update autostart setting: %v", err)
+		app.refreshAutostart()
+		walk.MsgBox(
+			app.window,
+			appTitle,
+			"无法更新开机启动设置：\n"+err.Error(),
+			walk.MsgBoxIconError,
+		)
+		return
+	}
+	message := "已关闭开机自动启动"
+	if enabled {
+		message = "已开启开机自动启动；下次登录后将直接在托盘运行"
+	}
+	app.statusBar.SetText(message)
+}
+
+func (app *application) refreshAutostart() {
+	if app.autostartCheckBox == nil {
+		return
+	}
+	enabled, err := autostart.Enabled()
+	if err != nil {
+		log.Printf("refresh autostart setting: %v", err)
+		return
+	}
+	app.updatingAutostart = true
+	app.autostartCheckBox.SetChecked(enabled)
+	app.updatingAutostart = false
 }

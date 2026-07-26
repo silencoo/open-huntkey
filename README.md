@@ -21,6 +21,7 @@ model:bd10_hangjia
 
 - 常驻 Windows 通知区域，关闭或最小化主窗口后继续后台运行
 - 双击托盘图标重新打开 GUI
+- GUI 可开启或关闭当前用户的 Windows 开机自动启动
 - 托盘右键菜单可直接切换图片、切换视频、重连或退出
 - 图片支持 JPG、JPEG、PNG、GIF、BMP
 - 视频支持 MP4
@@ -55,8 +56,9 @@ model:bd10_hangjia
 2. 双击运行 `OpenHuntkey.exe`。
 3. 保持水冷显示设备通过 USB 连接并完成 ADB 授权。
 4. 点击“选择并切换图片…”或“选择并切换视频…”。
-5. 关闭窗口后程序仍会在托盘中保活；双击托盘图标可再次打开。
-6. 需要真正退出时，在托盘图标右键菜单中选择“退出 OpenHuntkey”。
+5. 如需登录 Windows 后自动运行，在 GUI 中勾选“登录 Windows 后自动在托盘运行”。
+6. 关闭窗口后程序仍会在托盘中保活；双击托盘图标可再次打开。
+7. 需要真正退出时，在托盘图标右键菜单中选择“退出 OpenHuntkey”。
 
 状态和偏好分别保存在：
 
@@ -64,6 +66,14 @@ model:bd10_hangjia
 %APPDATA%\OpenHuntkey\config.json
 %LOCALAPPDATA%\OpenHuntkey\logs\openhuntkey.log
 ```
+
+开机启动开关使用当前用户的标准注册表启动项：
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OpenHuntkey
+```
+
+它不需要管理员权限。由 Windows 登录启动时，程序会直接进入托盘并保持显示连接，不主动弹出主窗口。
 
 ## 离线构建
 
@@ -114,6 +124,7 @@ MP4 是否能正常解码仍取决于设备固件支持的编码参数。当前�
 ```text
 cmd/openhuntkey/             Windows GUI、托盘和 EXE 资源
 internal/assets/             内嵌 ADB/图标资源及安全解包
+internal/autostart/          当前用户 Windows 开机启动项
 internal/lcd/                ADB、协议、TCP 会话和后台保活
 internal/settings/           用户偏好持久化
 assets/branding/             生成的品牌图标 PNG/ICO

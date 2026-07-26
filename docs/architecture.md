@@ -27,6 +27,9 @@ internal/assets
 
 internal/settings
 └─ 保存上次选择的本地路径和设备端文件名
+
+internal/autostart
+└─ 读写当前用户的 Windows 登录启动项
 ```
 
 ## GUI 与托盘
@@ -37,6 +40,8 @@ GUI 使用原生 Windows 控件库 Walk：
 - 关闭窗口会取消关闭并隐藏到托盘；
 - 最小化窗口同样隐藏；
 - 托盘双击恢复窗口；
+- GUI 开关管理当前用户的 Windows 登录启动项；
+- 由登录启动时使用 `--startup` 静默进入托盘，手动启动仍显示主窗口；
 - 托盘菜单可直接选择图片、视频、重连或退出。
 
 项目 vendor 中对 Walk 的通知图标消息处理做了一处很小的兼容修改：把 `WM_LBUTTONDBLCLK` 也发布为鼠标事件，使程序能够可靠识别托盘双击。对应修改位于：
@@ -127,6 +132,14 @@ cmd/openhuntkey/rsrc_windows_amd64.syso
 
 配置只保存恢复上次选择所需的最少信息，不保存媒体内容。日志不上传网络。
 
+开机启动状态不写入 `config.json`，而是直接以 Windows 当前用户注册表为准：
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OpenHuntkey
+```
+
+启动命令包含当前 EXE 的绝对路径和 `--startup` 参数。GUI 每次重新显示时会刷新开关状态；如果 EXE 被移动，旧路径不会被误报为已启用，重新开启即可修复注册路径。
+
 OpenHuntkey 自身不会访问互联网。运行时通信限定为：
 
 - 本机启动的 ADB 子进程；
@@ -138,6 +151,7 @@ OpenHuntkey 自身不会访问互联网。运行时通信限定为：
 当前自动化测试覆盖：
 
 - 内嵌资源完整解包与损坏修复；
+- 开机启动命令的路径引用和比较；
 - 配置保存与加载；
 - 两条完整抓包选择帧；
 - 心跳长度和校验和；

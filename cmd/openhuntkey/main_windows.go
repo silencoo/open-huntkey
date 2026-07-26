@@ -75,6 +75,13 @@ func configureLogging() {
 
 func main() {
 	configureLogging()
+	startedByWindows := false
+	for _, argument := range os.Args[1:] {
+		if argument == "--startup" {
+			startedByWindows = true
+			break
+		}
+	}
 
 	mutex, first, err := acquireInstanceMutex()
 	if err != nil {
@@ -82,7 +89,9 @@ func main() {
 		return
 	}
 	if !first {
-		walk.MsgBox(nil, appTitle, "OpenHuntkey 已在后台运行。\n请双击任务栏通知区域中的图标打开管理界面。", walk.MsgBoxIconInformation)
+		if !startedByWindows {
+			walk.MsgBox(nil, appTitle, "OpenHuntkey 已在后台运行。\n请双击任务栏通知区域中的图标打开管理界面。", walk.MsgBoxIconInformation)
+		}
 		return
 	}
 	defer mutex.Close()
@@ -106,7 +115,7 @@ func main() {
 	}
 	defer manager.Stop()
 
-	application := newApplication(manager, runtime.IconPath)
+	application := newApplication(manager, runtime.IconPath, startedByWindows)
 	if err := application.run(); err != nil {
 		log.Printf("run UI: %v", err)
 		walk.MsgBox(nil, appTitle, "界面启动失败：\n"+err.Error(), walk.MsgBoxIconError)
