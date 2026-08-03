@@ -4,11 +4,15 @@ package lcd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"open-huntkey/internal/driver"
 	"open-huntkey/internal/settings"
 )
 
@@ -34,6 +38,11 @@ type State struct {
 	Busy          bool
 	LastHeartbeat time.Time
 	LastError     string
+
+	// ADB driver state, surfaced by the GUI.
+	DriverNeedsInstall  bool
+	DriverInstallBusy   bool
+	DriverInstallStatus string
 }
 
 type Manager struct {
@@ -55,16 +64,32 @@ type Manager struct {
 	cancel      context.CancelFunc
 	wake        chan struct{}
 	wg          sync.WaitGroup
+
+	// Driver installation flow.
+	infPath               string
+	driverAccess          driverAccessor
+	driverMu              sync.Mutex
+	driverAutoPrompted    bool
+	driverInstallInFlight bool
 }
 
-func NewManager(adbPath string, config settings.Config) (*Manager, error) {
+// driverAccessor lets the manager inspect the device driver and request an
+// elevated install. Production uses driver.New; tests substitute a fake.
+type driverAccessor interface {
+	FindDevice() (driver.DeviceInfo, error)
+	RequestInstall(exePath, infPath string) (driver.InstallResult, error)
+}
+
+func NewManager(adbPath, infPath string, config settings.Config) (*Manager, error) {
 	if err := validateHeartbeat(); err != nil {
 		return nil, err
 	}
 	manager := &Manager{
-		adb:    NewADB(adbPath),
-		config: config,
-		wake:   make(chan struct{}, 1),
+		adb:          NewADB(adbPath),
+		config:       config,
+		infPath:      infPath,
+		driverAccess: driver.New(),
+		wake:         make(chan struct{}, 1),
 		state: State{
 			Phase:        PhaseDisconnected,
 			Message:      "正在等待后台连接显示设备",
@@ -200,8 +225,14 @@ func (manager *Manager) sessionError(err error) error {
 	manager.client.Close()
 	manager.publish(func(state *State) {
 		state.Phase = PhaseError
-		state.Message = "连接中断，将在后台自动重试"
 		state.LastError = err.Error()
+		if state.DriverNeedsInstall {
+			state.Message = "ADB 驱动异常，请点击“修复 ADB 驱动”后重试"
+		} else if state.DriverInstallStatus == driver.StateReason(driver.DeviceNotPresent) {
+			state.Message = "Windows 未检测到显示设备的 USB 接口，请检查数据线并将设备完全断电后重连"
+		} else {
+			state.Message = "连接中断，将在后台自动重试"
+		}
 	})
 	return err
 }
@@ -214,18 +245,156 @@ func (manager *Manager) ensureADB(ctx context.Context) (int, error) {
 	defer cancel()
 	serial, err := manager.adb.EnsureDevice(probeCtx)
 	if err != nil {
+		manager.updateDriverHint(err)
 		return 0, err
 	}
 	port, err := manager.adb.EnsureForward(probeCtx)
 	if err != nil {
 		return 0, err
 	}
+	// The official HangJia application sends this after reconnecting. Treat it
+	// as best-effort: older compatible firmware may not expose the broadcast,
+	// but that should not prevent the TCP display protocol from connecting.
+	wakeCtx, wakeCancel := context.WithTimeout(ctx, 5*time.Second)
+	_ = manager.adb.WakeScreen(wakeCtx)
+	wakeCancel()
 	manager.publish(func(state *State) {
 		state.Serial = serial
 		state.DeviceModel = manager.adb.Model()
 		state.ForwardPort = port
 	})
 	return port, nil
+}
+
+// updateDriverHint distinguishes the reasons adb.exe cannot see the device and
+// publishes the matching driver guidance. Called on ADB errors.
+//
+// The driver state is checked first: when the device is physically present but
+// Windows has not bound a usable ADB driver, the adb error text is unreliable
+// (it may only list an Android Studio emulator row), so the driver install is
+// the correct offer regardless of what adb reports.
+func (manager *Manager) updateDriverHint(adbErr error) {
+	st, reason := manager.driverState()
+	if st == driver.DevicePresentDriverMismatch {
+		manager.publish(func(state *State) {
+			state.DriverNeedsInstall = true
+			state.DriverInstallStatus = reason
+			state.Message = "检测到显示设备，但 ADB 接口未正确注册，请点击“修复 ADB 驱动”"
+			state.LastError = adbErr.Error()
+		})
+		manager.maybePromptDriverInstall(st)
+		return
+	}
+
+	if st == driver.DeviceNotPresent {
+		manager.publish(func(state *State) {
+			state.DriverNeedsInstall = false
+			state.DriverInstallStatus = reason
+			state.Message = "Windows 未检测到显示设备的 USB 接口，请检查数据线并将设备完全断电后重连"
+			state.LastError = adbErr.Error()
+		})
+		return
+	}
+
+	errText := strings.ToLower(adbErr.Error())
+	if strings.Contains(errText, "unauthorized") || strings.Contains(errText, "没有已授权") {
+		manager.publish(func(state *State) {
+			state.DriverNeedsInstall = false
+			state.DriverInstallStatus = reason
+			state.Message = "检测到显示设备，请在设备屏幕上点击“允许 USB 调试”"
+			state.LastError = adbErr.Error()
+		})
+		return
+	}
+
+	manager.publish(func(state *State) {
+		state.DriverNeedsInstall = false
+		state.DriverInstallStatus = reason
+		state.LastError = adbErr.Error()
+	})
+}
+
+// driverState inspects the device PnP node and classifies its driver state.
+func (manager *Manager) driverState() (driver.DeviceDriverState, string) {
+	if manager.driverAccess == nil {
+		return driver.DeviceNotPresent, ""
+	}
+	info, err := manager.driverAccess.FindDevice()
+	if err != nil {
+		return driver.DeviceNotPresent, "无法检测设备驱动: " + err.Error()
+	}
+	st := driver.ClassifyDevice(info)
+	return st, driver.StateReason(st)
+}
+
+// maybePromptDriverInstall auto-starts the elevated install flow the first
+// time a mismatch is seen per app run. The latch prevents the 5-second
+// reconnect loop from repeatedly raising a UAC prompt; the manual button
+// remains available afterwards.
+func (manager *Manager) maybePromptDriverInstall(st driver.DeviceDriverState) {
+	if st != driver.DevicePresentDriverMismatch {
+		return
+	}
+	manager.driverMu.Lock()
+	first := !manager.driverAutoPrompted && !manager.driverInstallInFlight
+	if first {
+		manager.driverAutoPrompted = true
+	}
+	manager.driverMu.Unlock()
+	if first {
+		go manager.runDriverInstallFlow()
+	}
+}
+
+// RequestDriverInstall starts the elevated install flow from the GUI button.
+func (manager *Manager) RequestDriverInstall() error {
+	manager.driverMu.Lock()
+	if manager.driverInstallInFlight {
+		manager.driverMu.Unlock()
+		return errors.New("驱动安装正在进行中")
+	}
+	manager.driverInstallInFlight = true
+	manager.driverMu.Unlock()
+	go manager.runDriverInstallFlow()
+	return nil
+}
+
+func (manager *Manager) runDriverInstallFlow() {
+	exePath, err := os.Executable()
+	if err != nil {
+		manager.finishDriverInstall(false, "无法定位程序路径: "+err.Error())
+		return
+	}
+	manager.publish(func(state *State) {
+		state.DriverInstallBusy = true
+		state.DriverInstallStatus = "正在请求管理员权限以修复 ADB 驱动…"
+	})
+	result, err := manager.driverAccess.RequestInstall(exePath, manager.infPath)
+	switch {
+	case err != nil:
+		manager.finishDriverInstall(false, "驱动修复失败: "+err.Error())
+	case !result.Success:
+		manager.finishDriverInstall(false, "驱动修复失败: "+result.Message)
+	default:
+		manager.finishDriverInstall(true, "ADB 驱动已修复，正在重新连接…")
+		manager.signalReconnect()
+	}
+}
+
+func (manager *Manager) finishDriverInstall(ok bool, status string) {
+	manager.driverMu.Lock()
+	manager.driverInstallInFlight = false
+	manager.driverMu.Unlock()
+	manager.publish(func(state *State) {
+		state.DriverInstallBusy = false
+		state.DriverInstallStatus = status
+		if ok {
+			state.DriverNeedsInstall = false
+			state.Message = "驱动修复完成，正在后台重连…"
+		} else {
+			state.Message = "驱动修复未完成，可稍后点击“修复 ADB 驱动”重试"
+		}
+	})
 }
 
 // SelectMedia validates, uploads and switches an image or video without

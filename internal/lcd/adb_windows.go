@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -16,7 +17,16 @@ import (
 	"time"
 )
 
-const deviceServicePort = 22222
+const (
+	deviceServicePort = 22222
+	// HangJia moves off the standard 5037 port to 5555. OpenHuntkey uses a
+	// separate port as well so it cannot be blocked by MuMu, Android Studio, or
+	// a stale HangJia ADB server.
+	adbServerPort       = "15037"
+	huntkeySerial       = "HRBDFUN"
+	huntkeyModel        = "bd10_hangjia"
+	huntkeyWakeupAction = "mmi.turn.on.screen"
+)
 
 type commandResult struct {
 	stdout string
@@ -48,6 +58,7 @@ func (adb *ADB) Model() string {
 func (adb *ADB) raw(ctx context.Context, args ...string) (commandResult, error) {
 	command := exec.CommandContext(ctx, adb.path, args...)
 	command.Dir = filepath.Dir(adb.path)
+	command.Env = privateADBEnvironment(os.Environ())
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 
 	var stdout bytes.Buffer
@@ -73,6 +84,19 @@ func (adb *ADB) raw(ctx context.Context, args ...string) (commandResult, error) 
 		return result, fmt.Errorf("ADB 命令失败: %s", detail)
 	}
 	return result, nil
+}
+
+func privateADBEnvironment(base []string) []string {
+	const key = "ANDROID_ADB_SERVER_PORT"
+	environment := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, key) {
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	return append(environment, key+"="+adbServerPort)
 }
 
 func (adb *ADB) run(ctx context.Context, args ...string) (commandResult, error) {
@@ -108,38 +132,84 @@ func parseDevices(output string) []deviceRow {
 	return rows
 }
 
-func (adb *ADB) EnsureDevice(ctx context.Context) (string, error) {
-	result, err := adb.raw(ctx, "devices", "-l")
-	if err != nil {
-		return "", err
-	}
-	rows := parseDevices(result.stdout)
+func isHuntkeyDevice(row deviceRow) bool {
+	return strings.EqualFold(row.serial, huntkeySerial) || strings.EqualFold(row.model, huntkeyModel)
+}
+
+func selectDevice(rows []deviceRow) (deviceRow, error) {
 	var active []deviceRow
+	var huntkey []deviceRow
 	var blocked []string
 	for _, row := range rows {
-		if row.state == "device" {
-			active = append(active, row)
-		} else {
+		if row.state != "device" {
 			blocked = append(blocked, fmt.Sprintf("%s (%s)", row.serial, row.state))
+			continue
+		}
+		active = append(active, row)
+		if isHuntkeyDevice(row) {
+			huntkey = append(huntkey, row)
 		}
 	}
+
+	// The vendor program explicitly looks for HRBDFUN. Prefer that device when
+	// a phone or emulator is also connected, while retaining the existing
+	// single-device fallback for compatible Huntkey firmware variants.
+	if len(huntkey) == 1 {
+		return huntkey[0], nil
+	}
+	if len(huntkey) > 1 {
+		serials := make([]string, 0, len(huntkey))
+		for _, row := range huntkey {
+			serials = append(serials, row.serial)
+		}
+		return deviceRow{}, fmt.Errorf("检测到多个航嘉显示设备，暂时无法自动选择: %s", strings.Join(serials, "、"))
+	}
+
 	switch len(active) {
 	case 0:
 		if len(blocked) > 0 {
-			return "", fmt.Errorf("没有已授权的显示设备；当前设备: %s", strings.Join(blocked, "、"))
+			return deviceRow{}, fmt.Errorf("没有已授权的显示设备；当前设备: %s", strings.Join(blocked, "、"))
 		}
-		return "", errors.New("未检测到显示设备，请检查 USB 连接和设备供电")
+		return deviceRow{}, errors.New("未检测到显示设备，请检查 USB 连接和设备供电")
 	case 1:
-		adb.serial = active[0].serial
-		adb.model = active[0].model
-		return active[0].serial, nil
+		return active[0], nil
 	default:
 		serials := make([]string, 0, len(active))
 		for _, row := range active {
 			serials = append(serials, row.serial)
 		}
-		return "", fmt.Errorf("检测到多个 ADB 设备，暂时无法自动选择: %s", strings.Join(serials, "、"))
+		return deviceRow{}, fmt.Errorf("检测到多个 ADB 设备，暂时无法自动选择: %s", strings.Join(serials, "、"))
 	}
+}
+
+func (adb *ADB) EnsureDevice(ctx context.Context) (string, error) {
+	// HangJia keeps an ADB server alive with `nodaemon server`. `start-server`
+	// provides the same transport initialization without leaving a child
+	// console process owned by the GUI.
+	if _, err := adb.raw(ctx, "start-server"); err != nil {
+		return "", fmt.Errorf("无法启动 ADB 服务: %w", err)
+	}
+	result, err := adb.raw(ctx, "devices", "-l")
+	if err != nil {
+		return "", err
+	}
+	selected, err := selectDevice(parseDevices(result.stdout))
+	if err != nil {
+		return "", err
+	}
+	adb.serial = selected.serial
+	adb.model = selected.model
+	return selected.serial, nil
+}
+
+// WakeScreen mirrors the vendor program's device-specific startup broadcast.
+// Some firmware leaves the Android side alive while its display service is
+// asleep, so an otherwise valid ADB forward is not enough to restore control.
+func (adb *ADB) WakeScreen(ctx context.Context) error {
+	if _, err := adb.run(ctx, "shell", "am", "broadcast", "-a", huntkeyWakeupAction); err != nil {
+		return fmt.Errorf("唤醒显示设备失败: %w", err)
+	}
+	return nil
 }
 
 type forwardRow struct {

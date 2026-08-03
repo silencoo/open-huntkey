@@ -1,0 +1,35 @@
+; OpenHuntkey ADB driver for the Huntkey AIO LCD (model bd10_hangjia).
+; Matches ONLY USB\VID_0E8D&PID_201C and binds the WinUSB service,
+; using the inbox ADB.NT sections, including the standard ADB interface GUID
+; required by the embedded adb.exe transport (AdbWinUsbApi.dll).
+; The package is intentionally unsigned; winusb.sys (Microsoft-signed) is
+; the only driver binary, so pnputil can stage/install it with a warning.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %ProviderName%
+DriverVer   = 08/01/2026,1.0.0.0
+
+[Manufacturer]
+%ProviderName% = DeviceList,NTamd64
+
+[DeviceList.NTamd64]
+%DeviceDescription% = USB_Install, USB\VID_0E8D&PID_201C
+
+[USB_Install]
+Include = winusb.inf
+Needs   = ADB.NT
+
+[USB_Install.HW]
+Include = winusb.inf
+Needs   = ADB.NT.HW
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = ADB.NT.Services
+
+[Strings]
+ProviderName      = "OpenHuntkey"
+DeviceDescription = "OpenHuntkey ADB Device (bd10_hangjia)"

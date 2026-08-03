@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/lxn/walk"
 
 	"open-huntkey/internal/assets"
+	"open-huntkey/internal/driver"
 	"open-huntkey/internal/lcd"
 	"open-huntkey/internal/settings"
 )
@@ -75,6 +77,10 @@ func configureLogging() {
 
 func main() {
 	configureLogging()
+	if args, ok := parseInstallDriverArgs(os.Args[1:]); ok {
+		os.Exit(runInstallDriver(args.infPath, args.token))
+	}
+
 	startedByWindows := false
 	for _, argument := range os.Args[1:] {
 		if argument == "--startup" {
@@ -107,7 +113,7 @@ func main() {
 		log.Printf("load settings: %v", err)
 		config = settings.Config{}
 	}
-	manager, err := lcd.NewManager(runtime.ADBPath, config)
+	manager, err := lcd.NewManager(runtime.ADBPath, runtime.INFPath, config)
 	if err != nil {
 		log.Printf("create manager: %v", err)
 		walk.MsgBox(nil, appTitle, "无法启动显示管理器：\n"+err.Error(), walk.MsgBoxIconError)
@@ -120,4 +126,68 @@ func main() {
 		log.Printf("run UI: %v", err)
 		walk.MsgBox(nil, appTitle, "界面启动失败：\n"+err.Error(), walk.MsgBoxIconError)
 	}
+}
+
+// installDriverArgs carries the parameters of an elevated driver-install run.
+type installDriverArgs struct {
+	infPath string
+	token   string
+}
+
+// parseInstallDriverArgs recognizes the argument pair that the normal process
+// passes when it relaunches itself elevated.
+func parseInstallDriverArgs(args []string) (installDriverArgs, bool) {
+	var parsed installDriverArgs
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--install-adb-driver":
+			if i+1 < len(args) {
+				i++
+				parsed.infPath = args[i]
+			}
+		case "--driver-token":
+			if i+1 < len(args) {
+				i++
+				parsed.token = args[i]
+			}
+		}
+	}
+	return parsed, parsed.infPath != ""
+}
+
+// runInstallDriver performs the driver install inside the elevated instance.
+// It writes a result marker for the normal process to pick up, then exits.
+func runInstallDriver(infPath, token string) int {
+	if !driver.IsElevated() {
+		log.Printf("install-driver invoked without elevation")
+		return 1
+	}
+
+	// Re-derive the INF path from the extracted runtime if the passed path is
+	// stale (e.g. the runtime directory changed between request and launch).
+	if _, err := os.Stat(infPath); err != nil {
+		if runtime, err := assets.Extract(); err == nil {
+			infPath = runtime.INFPath
+		}
+	}
+
+	result := driver.InstallResult{
+		Token:       token,
+		RequestedAt: time.Now(),
+		CompletedAt: time.Now(),
+	}
+	outcome, err := driver.New().Install(infPath)
+	if err != nil {
+		result.Message = err.Error()
+		log.Printf("driver install failed: %v", err)
+		_ = driver.WriteResult(result)
+		return 1
+	}
+	result.Success = true
+	if outcome.RebootRequired {
+		result.Message = "驱动已安装，需要重启电脑后生效"
+	}
+	log.Printf("driver install succeeded (reboot=%v)", outcome.RebootRequired)
+	_ = driver.WriteResult(result)
+	return 0
 }

@@ -32,6 +32,8 @@ OpenHuntkey / 原厂 HangJia.exe
 
 原厂程序通常使用本地端口 `3535`。OpenHuntkey 优先让 ADB 动态分配空闲端口，避免与原厂程序或其他服务冲突。设备侧服务端口仍为 `22222`。
 
+原厂程序还把 `ANDROID_ADB_SERVER_PORT` 写为机器级 `5555`，用 `adb nodaemon server` 维持独立 server，并在设备连上后发送 `shell am broadcast -a mmi.turn.on.screen`。OpenHuntkey 实现等价初始化，但使用自己的 `15037`，避免与原厂残留 server 以及 MuMu 等模拟器争用同一个 ADB server。
+
 ## 原厂程序中各组件的实际角色
 
 | 组件 | 结论 |

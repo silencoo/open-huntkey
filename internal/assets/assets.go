@@ -22,6 +22,7 @@ var runtimeFiles = []string{
 	"AdbWinApi.dll",
 	"AdbWinUsbApi.dll",
 	"tray.ico",
+	"openhuntkey_adb.inf",
 }
 
 // Runtime identifies files extracted from the executable into a versioned,
@@ -30,6 +31,7 @@ type Runtime struct {
 	Dir      string
 	ADBPath  string
 	IconPath string
+	INFPath  string
 }
 
 // Extract installs the embedded runtime into the current user's local cache.
@@ -68,6 +70,7 @@ func ExtractTo(baseDir string) (Runtime, error) {
 		Dir:      runtimeDir,
 		ADBPath:  filepath.Join(runtimeDir, "adb.exe"),
 		IconPath: filepath.Join(runtimeDir, "tray.ico"),
+		INFPath:  filepath.Join(runtimeDir, "openhuntkey_adb.inf"),
 	}, nil
 }
 

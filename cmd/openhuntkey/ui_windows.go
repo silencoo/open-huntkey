@@ -46,6 +46,8 @@ type application struct {
 	videoButton       *walk.PushButton
 	reconnectButton   *walk.PushButton
 	autostartCheckBox *walk.CheckBox
+	driverLabel       *walk.Label
+	driverButton      *walk.PushButton
 	statusBar         *walk.StatusBarItem
 
 	imageAction *walk.Action
@@ -170,6 +172,23 @@ func (app *application) createWindow() error {
 					declarative.Label{AssignTo: &app.deviceLabel, Text: "正在检测…", EllipsisMode: declarative.EllipsisEnd},
 					declarative.Label{Text: "最近心跳", TextColor: mutedText},
 					declarative.Label{AssignTo: &app.heartbeatLabel, Text: "尚未建立", EllipsisMode: declarative.EllipsisEnd},
+					declarative.Label{Text: "ADB 驱动", TextColor: mutedText},
+					declarative.Composite{
+						Layout: declarative.HBox{MarginsZero: true, Spacing: 8},
+						Children: []declarative.Widget{
+							declarative.Label{AssignTo: &app.driverLabel, Text: "检测中…", EllipsisMode: declarative.EllipsisEnd},
+							declarative.PushButton{
+								AssignTo: &app.driverButton,
+								Text:     "修复 ADB 驱动",
+								Visible:  false,
+								OnClicked: func() {
+									if err := app.manager.RequestDriverInstall(); err != nil {
+										walk.MsgBox(app.window, appTitle, err.Error(), walk.MsgBoxIconWarning)
+									}
+								},
+							},
+						},
+					},
 					declarative.Label{Text: "随系统启动", TextColor: mutedText},
 					declarative.CheckBox{
 						AssignTo:         &app.autostartCheckBox,
@@ -352,17 +371,14 @@ func (app *application) chooseMedia(kind lcd.MediaKind) {
 }
 
 func (app *application) applyState(state lcd.State) {
-	statusText := "未连接"
+	statusText := connectionStatusText(state)
 	statusColor := walk.RGB(170, 78, 54)
 	switch state.Phase {
 	case lcd.PhaseConnecting:
-		statusText = "正在连接"
 		statusColor = walk.RGB(170, 111, 22)
 	case lcd.PhaseActive:
-		statusText = "保活正常"
 		statusColor = walk.RGB(20, 132, 101)
 	case lcd.PhaseError:
-		statusText = "等待重连"
 		statusColor = walk.RGB(178, 73, 45)
 	}
 	_ = app.statusLabel.SetText(statusText)
@@ -403,6 +419,32 @@ func (app *application) applyState(state lcd.State) {
 	}
 	_ = app.errorLabel.SetText(errorText)
 
+	// ADB driver row: show the button only when an install is offered or
+	// running, and keep it disabled while media is uploading.
+	driverText := "正常"
+	switch {
+	case state.DriverInstallBusy:
+		driverText = state.DriverInstallStatus
+		if driverText == "" {
+			driverText = "正在安装…"
+		}
+		app.driverButton.SetEnabled(false)
+		app.driverButton.SetVisible(true)
+	case state.DriverNeedsInstall:
+		driverText = state.DriverInstallStatus
+		if driverText == "" {
+			driverText = "缺少 ADB 驱动"
+		}
+		app.driverButton.SetEnabled(!state.Busy)
+		app.driverButton.SetVisible(true)
+	default:
+		app.driverButton.SetVisible(false)
+		if state.DriverInstallStatus != "" {
+			driverText = state.DriverInstallStatus
+		}
+	}
+	_ = app.driverLabel.SetText(driverText)
+
 	enabled := !state.Busy
 	app.imageButton.SetEnabled(enabled)
 	app.videoButton.SetEnabled(enabled)
@@ -411,6 +453,28 @@ func (app *application) applyState(state lcd.State) {
 	app.reconnectButton.SetEnabled(!state.Busy)
 	app.statusBar.SetText(state.Message)
 	_ = app.tray.SetToolTip("OpenHuntkey · " + statusText)
+}
+
+func connectionStatusText(state lcd.State) string {
+	switch state.Phase {
+	case lcd.PhaseConnecting:
+		return "正在连接"
+	case lcd.PhaseActive:
+		return "保活正常"
+	case lcd.PhaseError:
+		switch {
+		case strings.Contains(state.DriverInstallStatus, "USB 未枚举") || strings.Contains(state.Message, "Windows 未检测到"):
+			return "USB 未检测"
+		case state.DriverNeedsInstall:
+			return "ADB 驱动异常"
+		case strings.Contains(state.Message, "允许 USB 调试"):
+			return "等待 USB 授权"
+		default:
+			return "等待重连"
+		}
+	default:
+		return "未连接"
+	}
 }
 
 func (app *application) showWindow() {

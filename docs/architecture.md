@@ -15,15 +15,20 @@ internal/lcd.Manager
 ├─ 状态发布
 ├─ 每秒心跳
 ├─ 断线重连
-└─ 异步媒体切换
+├─ 异步媒体切换
+└─ 驱动状态检测
         │
         ├───────────────┐
         ▼               ▼
 internal/lcd.ADB   internal/lcd.displayClient
 设备发现/上传/转发    TCP 帧与 ACK 校验
+        │
+        ▼
+internal/driver
+SetupAPI 设备驱动检测、UAC 提权安装
 
 internal/assets
-└─ 解包 EXE 内嵌的 ADB、DLL 和图标
+└─ 解包 EXE 内嵌的 ADB、DLL、驱动 INF 和图标
 
 internal/settings
 └─ 保存上次选择的本地路径和设备端文件名
@@ -52,6 +57,20 @@ vendor/github.com/lxn/walk/notifyicon.go
 
 重新执行 `go mod vendor` 会覆盖这处修改，更新依赖时需要重新应用或改用包含该修复的上游版本。
 
+## ADB 驱动自动安装
+
+当前 Windows 10/11 的系统 `winusb.inf` 包含 `ADB.NT`，会为 `USB\Class_FF&SubClass_42&Prot_01` 注册标准 ADB 接口 GUID。因此不能仅凭 INF 文件名把系统 WinUSB 误判成坏驱动。`internal/driver` 按实际 ADB 能力检测和修复：
+
+- **检测（只读，无需管理员）**：用 SetupAPI 枚举 `USB\VID_0E8D&PID_201C` 在线节点，读取 problem code、服务、Compatible IDs 和 `DeviceInterfaceGUIDs`，判断设备是「USB 未枚举」「ADB 驱动正常」还是「ADB 接口异常」。系统 `winusb.inf` 只要具有标准 ADB GUID 或 `WINUSB + FF/42/01` 就是正常驱动。
+- **提权修复**：仅在设备已经枚举且 ADB 接口确实异常时，主进程才用 `ShellExecute("runas")` 重新拉起自身。内嵌 INF 复用系统 `ADB.NT`、`ADB.NT.HW` 和 `ADB.NT.Services`，确保标准 ADB GUID 被注册；设备未枚举时绝不弹 UAC。
+- **结果握手**：原进程轮询标记文件（`%LOCALAPPDATA%\OpenHuntkey\driver-install-result.json`，带随机 token 防串号），读取结果后更新 GUI 并触发重连。
+- **结果验证**：只有安装后节点仍在线且具备 ADB 接口才报告成功；`pnputil` 失败、节点消失或只出现任意 `oem*.inf` 都不能冒充成功。
+- **防 UAC 轰炸**：每次运行只自动弹一次 UAC；之后仅保持「修复 ADB 驱动」按钮可用，由用户手动触发。
+
+GUI 的「设备与后台保活」区域显示驱动状态行和安装按钮。`internal/lcd.Manager` 通过 `driverAccessor` 接口访问驱动能力，测试可注入假实现。
+
+驱动 INF 只匹配 `bd10_hangjia`（`USB\VID_0E8D&PID_201C`），不会影响其他设备。
+
 ## 后台并发模型
 
 后台只有一个 Manager 负责状态：
@@ -62,6 +81,8 @@ vendor/github.com/lxn/walk/notifyicon.go
 - 上传期间不会持有 TCP 会话锁，因此已有内容仍然正常心跳；
 - 真正发送选择帧时才短暂获取 TCP 操作锁；
 - ADB 命令通过独立互斥锁串行执行，避免多个 `adb` 子进程同时修改转发或设备状态。
+- 每个 ADB 子进程都强制使用 OpenHuntkey 私有 server 端口 `15037`，不继承 MuMu、手机助手或原厂程序写入的 `ANDROID_ADB_SERVER_PORT`。
+- 建立转发后以 best-effort 方式发送原厂 `mmi.turn.on.screen` 广播；不支持该广播的兼容固件仍可继续建立 TCP 会话。
 
 两个关键锁的职责：
 

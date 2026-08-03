@@ -27,6 +27,9 @@ model:bd10_hangjia
 - 视频支持 MP4
 - 媒体上传时保持已有 TCP 心跳，不中断当前显示
 - USB/ADB 断线后每 5 秒自动检测并重连
+- 使用独立的本机 ADB 服务端口，避免 MuMu、手机助手或 Android Studio 的 ADB 服务互相替换
+- 连接后发送原厂固件的 `mmi.turn.on.screen` 唤屏广播
+- 正确识别 Windows 自带的 `winusb.inf [ADB.NT]`；仅在设备已枚举但 ADB 接口确实异常时提供提权修复
 - 重连后自动恢复上次选择的设备端媒体
 - 中文或超长本地文件名自动映射为协议允许的 32 字节以内名称
 - 防止重复启动多个管理器实例
@@ -41,6 +44,7 @@ model:bd10_hangjia
 - `AdbWinApi.dll`
 - `AdbWinUsbApi.dll`
 - 多尺寸 Windows 托盘图标
+- `openhuntkey_adb.inf`（仅匹配 `bd10_hangjia`，复用 Windows 自带 `ADB.NT` 配置作为异常状态下的修复定义）
 
 由于 `adb.exe` 必须从文件系统加载同目录 DLL，程序首次运行时会把内嵌组件校验后解包到：
 
