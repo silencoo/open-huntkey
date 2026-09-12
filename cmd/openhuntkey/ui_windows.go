@@ -127,6 +127,9 @@ func (app *application) createWindow() error {
 
 	app.updatingAutostart = true
 	err = declarative.MainWindow{
+		// Walk shows declarative windows during Create unless explicitly hidden.
+		// run decides whether to show it after the tray is ready.
+		Visible:  false,
 		AssignTo: &app.window,
 		Title:    appTitle,
 		Icon:     app.icon,
